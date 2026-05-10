@@ -166,7 +166,7 @@
   .call-btn:active { transform: scale(0.97); }
   .call-btn.connecting {
     background: linear-gradient(145deg, #D97706, #B45309);
-    animation: pulse 0.8s ease infinite alternate;
+    animation: pulsate 0.8s ease infinite alternate;
   }
   .call-btn.in-call {
     background: linear-gradient(145deg, #059669, #047857);
@@ -195,12 +195,13 @@
     color: var(--gray-500);
     transition: all 0.3s ease;
     margin-bottom: 8px;
+    text-align: center;
   }
   .status-pill.ready { background: var(--accent-light); color: var(--accent); }
   .status-pill.connecting { background: #FFFBEB; color: #D97706; }
   .status-pill.in-call { background: var(--green-light); color: var(--green); }
   .status-pill.ended { background: var(--red-light); color: var(--red); }
-  .status-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .status-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
   .status-pill.ready .status-dot,
   .status-pill.in-call .status-dot { animation: blink 1.2s infinite; }
   .timer-display {
@@ -263,28 +264,6 @@
     padding-top: 16px;
     border-top: 1px solid var(--gray-100);
   }
-  /* Loading overlay */
-  #loadingOverlay {
-    display: none;
-    position: fixed;
-    inset: 0;
-    background: rgba(255,255,255,0.8);
-    align-items: center;
-    justify-content: center;
-    z-index: 999;
-    font-size: 14px;
-    color: var(--gray-500);
-    flex-direction: column;
-    gap: 12px;
-  }
-  #loadingOverlay.show { display: flex; }
-  .spinner {
-    width: 32px; height: 32px;
-    border: 3px solid var(--gray-100);
-    border-top-color: var(--accent);
-    border-radius: 50%;
-    animation: spin 0.8s linear infinite;
-  }
   @keyframes slideUp {
     from { opacity: 0; transform: translateY(20px); }
     to { opacity: 1; transform: translateY(0); }
@@ -297,21 +276,13 @@
     0% { transform: scale(1); opacity: 1; }
     100% { transform: scale(1.5); opacity: 0; }
   }
-  @keyframes pulse {
+  @keyframes pulsate {
     from { transform: scale(1); }
     to { transform: scale(1.05); }
-  }
-  @keyframes spin {
-    to { transform: rotate(360deg); }
   }
 </style>
 </head>
 <body>
-
-<div id="loadingOverlay">
-  <div class="spinner"></div>
-  <span>Loading AI Agent...</span>
-</div>
 
 <div class="card">
   <div class="banner">
@@ -322,6 +293,7 @@
     <h1>Speak with Our <em>Real Estate</em> Expert</h1>
     <p>Get instant answers about properties in Lahore.<br>No waiting. No forms. Just click and talk.</p>
   </div>
+
   <div class="body">
     <div class="stats">
       <div class="stat">
@@ -390,52 +362,55 @@
 const VAPI_PUBLIC_KEY = "73832292-9496-468a-ae0a-fec689ba194f";
 const ASSISTANT_ID    = "22e03acb-40dc-4309-b585-ebd3cdd47117";
 
+// Multiple CDN sources to try
+const SDK_URLS = [
+  "https://cdn.jsdelivr.net/npm/@vapi-ai/web@2.0.0/dist/vapi.iife.js",
+  "https://unpkg.com/@vapi-ai/web@2.0.0/dist/vapi.iife.js",
+  "https://cdn.jsdelivr.net/npm/@vapi-ai/web@1.3.0/dist/vapi.iife.js",
+  "https://unpkg.com/@vapi-ai/web@1.3.0/dist/vapi.iife.js",
+];
+
 let vapiInstance = null;
 let callActive = false;
 let timerInterval = null;
 let seconds = 0;
-let sdkReady = false;
 
-// Dynamically load Vapi SDK
-function loadVapiSDK() {
+function loadScript(url) {
   return new Promise((resolve, reject) => {
-    // Try UMD build
-    const script = document.createElement('script');
-    script.src = 'https://cdn.jsdelivr.net/npm/@vapi-ai/web@2.0.0/dist/vapi.iife.js';
-    script.onload = () => {
-      console.log('Vapi SDK loaded');
-      resolve();
-    };
-    script.onerror = () => {
-      // Fallback to older version
-      const script2 = document.createElement('script');
-      script2.src = 'https://cdn.jsdelivr.net/npm/@vapi-ai/web@1.3.0/dist/vapi.iife.js';
-      script2.onload = () => resolve();
-      script2.onerror = () => reject(new Error('SDK load failed'));
-      document.head.appendChild(script2);
-    };
-    document.head.appendChild(script);
+    const s = document.createElement('script');
+    s.src = url;
+    s.onload = () => resolve(url);
+    s.onerror = () => reject(new Error('Failed: ' + url));
+    document.head.appendChild(s);
   });
 }
 
-function getVapiClass() {
-  return window.Vapi || 
-         (window.vapi && typeof window.vapi === 'function' ? window.vapi : null) ||
-         window.VapiSDK ||
-         null;
+async function loadVapiSDK() {
+  for (const url of SDK_URLS) {
+    try {
+      await loadScript(url);
+      const VapiClass = window.Vapi || window.VapiSDK;
+      if (VapiClass) {
+        console.log('SDK loaded from:', url);
+        return VapiClass;
+      }
+    } catch(e) {
+      console.warn('CDN failed, trying next...', url);
+    }
+  }
+  return null;
 }
 
 async function initVapi() {
   if (vapiInstance) return true;
-  
+
+  const VapiClass = await loadVapiSDK();
+  if (!VapiClass) {
+    setStatus('ended', 'Please check your internet connection and try again.');
+    return false;
+  }
+
   try {
-    if (!getVapiClass()) {
-      await loadVapiSDK();
-    }
-    
-    const VapiClass = getVapiClass();
-    if (!VapiClass) throw new Error('Vapi class not found');
-    
     vapiInstance = new VapiClass(VAPI_PUBLIC_KEY);
 
     vapiInstance.on('call-start', () => {
@@ -456,14 +431,13 @@ async function initVapi() {
     vapiInstance.on('error', (e) => {
       console.error('Vapi error:', e);
       resetUI();
-      setStatus('ended', 'Error occurred. Please try again.');
+      setStatus('ended', 'Connection error. Please try again.');
       setTimeout(() => setStatus('ready', 'Agent is ready to assist you'), 3000);
     });
 
-    sdkReady = true;
     return true;
   } catch(e) {
-    console.error('Init error:', e);
+    console.error('Init failed:', e);
     return false;
   }
 }
@@ -499,17 +473,15 @@ function resetUI() {
 
 async function toggleCall() {
   if (!callActive) {
-    // Start call
     callActive = true;
     document.getElementById('callBtn').classList.add('connecting');
+    document.getElementById('callIcon').textContent = '⏳';
     document.getElementById('btnLabel').textContent = 'Loading...';
-    setStatus('connecting', 'Initializing agent, please wait...');
+    setStatus('connecting', 'Loading agent, please wait...');
 
     const ok = await initVapi();
     if (!ok) {
       resetUI();
-      setStatus('ended', 'Could not load agent. Please refresh and try again.');
-      setTimeout(() => setStatus('ready', 'Agent is ready to assist you'), 4000);
       return;
     }
 
@@ -525,17 +497,17 @@ async function toggleCall() {
       setTimeout(() => setStatus('ready', 'Agent is ready to assist you'), 3000);
     }
   } else {
-    // End call
     if (vapiInstance) vapiInstance.stop();
   }
 }
 
-// Preload SDK on page load
+// Preload in background
 window.addEventListener('load', () => {
-  loadVapiSDK().then(() => {
-    console.log('SDK preloaded successfully');
-    sdkReady = true;
-  }).catch(e => console.error('Preload failed:', e));
+  setTimeout(() => {
+    loadVapiSDK().then(c => {
+      if (c) console.log('SDK preloaded!');
+    });
+  }, 1500);
 });
 </script>
 </body>
